@@ -4,6 +4,17 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (e.g. v0.2.1) to verify/publish"
+        required: true
+        type: string
+      publish_wally:
+        description: "Publish package to Wally registry"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -18,8 +29,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout tag
+      - name: Checkout release ref
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
       - name: Setup Rokit toolchain
         uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
@@ -28,7 +41,7 @@ jobs:
 
       - name: Verify tag matches wally.toml version
         env:
-          TAG_NAME: ${{ github.ref_name }}
+          TAG_NAME: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           EXPECTED="${TAG_NAME#v}"
           ACTUAL="$(python3 -c 'import tomllib; print(tomllib.load(open("wally.toml","rb"))["package"]["version"])')"
@@ -67,28 +80,53 @@ jobs:
           path: burn.rbxm
           if-no-files-found: error
 
-  publish:
-    name: Publish Wally Package and GitHub Release
+  github-release:
+    name: Create GitHub Release
     needs:
       - verify
+    if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: wally-production
     permissions:
       contents: write
     steps:
       - name: Checkout tag
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
-      - name: Setup Rokit toolchain
-        uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
-        with:
-          cache: true
-
       - name: Download verified model artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: burn-rbxm
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" burn.rbxm --clobber
+          else
+            gh release create "$TAG_NAME" burn.rbxm --verify-tag --generate-notes
+          fi
+
+  wally-publish:
+    name: Publish to Wally Registry
+    needs:
+      - verify
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_wally) || vars.WALLY_CI_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: wally-production
+    steps:
+      - name: Checkout release ref
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+      - name: Setup Rokit toolchain
+        uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
+        with:
+          cache: true
 
       - name: Publish to Wally registry
         env:
@@ -100,12 +138,3 @@ jobs:
           fi
           wally login --token "$WALLY_TOKEN"
           wally publish
-
-      - name: Create GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.ref_name }}
-        run: |
-          gh release create "$TAG_NAME" burn.rbxm \
-            --verify-tag \
-            --generate-notes
