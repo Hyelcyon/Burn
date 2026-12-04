@@ -1,0 +1,111 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Release Candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Rokit toolchain
+        uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
+        with:
+          cache: true
+
+      - name: Verify tag matches wally.toml version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          EXPECTED="${TAG_NAME#v}"
+          ACTUAL="$(python3 -c 'import tomllib; print(tomllib.load(open("wally.toml","rb"))["package"]["version"])')"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Version mismatch: tag is $EXPECTED, wally.toml is $ACTUAL"
+            exit 1
+          fi
+
+      - name: Check formatting and lint
+        run: |
+          stylua --check src
+          selene src
+          if grep -rnE 'require\([^)]*@' src; then
+            echo "Found forbidden @ alias require in src/"
+            exit 1
+          fi
+
+      - name: Typecheck and build artifacts
+        run: |
+          curl -fsSL \
+            "https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/0382dc76ca9b73df3c8e7c9cd85a8dd493cbd0ae/scripts/globalTypes.PluginSecurity.d.luau" \
+            -o globalTypes.d.luau
+          rojo sourcemap default.project.json --output sourcemap.json
+          luau-lsp analyze \
+            --flag:LuauSolverV2=true \
+            --defs=globalTypes.d.luau \
+            --sourcemap=sourcemap.json \
+            src
+          rojo build default.project.json --output burn.rbxm
+          wally package --list
+
+      - name: Upload built model artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: burn-rbxm
+          path: burn.rbxm
+          if-no-files-found: error
+
+  publish:
+    name: Publish Wally Package and GitHub Release
+    needs:
+      - verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: wally-production
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Rokit toolchain
+        uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
+        with:
+          cache: true
+
+      - name: Download verified model artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: burn-rbxm
+
+      - name: Publish to Wally registry
+        env:
+          WALLY_TOKEN: ${{ secrets.WALLY_TOKEN }}
+        run: |
+          if [ -z "$WALLY_TOKEN" ]; then
+            echo "WALLY_TOKEN secret is required in environment wally-production"
+            exit 1
+          fi
+          wally login --token "$WALLY_TOKEN"
+          wally publish
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG_NAME" burn.rbxm \
+            --verify-tag \
+            --generate-notes

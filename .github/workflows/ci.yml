@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  format-and-lint:
+    name: Format and Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Rokit toolchain
+        uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
+        with:
+          cache: true
+
+      - name: Check formatting with StyLua
+        run: stylua --check src
+
+      - name: Lint with Selene
+        run: selene src
+
+      - name: Verify no alias requires in src
+        run: |
+          if grep -rnE 'require\([^)]*@' src; then
+            echo "Found forbidden @ alias require in src/"
+            exit 1
+          fi
+
+  typecheck-and-package:
+    name: Typecheck and Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Rokit toolchain
+        uses: paradoxum-games/setup-rokit@29e6ee09651a3711e3a287a1037671d7b74db6d0 # v3
+        with:
+          cache: true
+
+      - name: Fetch pinned Roblox type definitions
+        run: |
+          curl -fsSL \
+            "https://raw.githubusercontent.com/JohnnyMorganz/luau-lsp/0382dc76ca9b73df3c8e7c9cd85a8dd493cbd0ae/scripts/globalTypes.PluginSecurity.d.luau" \
+            -o globalTypes.d.luau
+
+      - name: Generate Rojo sourcemap
+        run: rojo sourcemap default.project.json --output sourcemap.json
+
+      - name: Analyze Luau types (Solver V2)
+        run: |
+          luau-lsp analyze \
+            --flag:LuauSolverV2=true \
+            --defs=globalTypes.d.luau \
+            --sourcemap=sourcemap.json \
+            src
+
+      - name: Build Rojo model
+        run: rojo build default.project.json --output burn.rbxm
+
+      - name: Verify Wally package manifest
+        run: wally package --list
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - format-and-lint
+      - typecheck-and-package
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate upstream job results
+        env:
+          FORMAT_LINT_RESULT: ${{ needs.format-and-lint.result }}
+          TYPECHECK_PKG_RESULT: ${{ needs.typecheck-and-package.result }}
+        run: |
+          for result in "$FORMAT_LINT_RESULT" "$TYPECHECK_PKG_RESULT"; do
+            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+              exit 1
+            fi
+          done
