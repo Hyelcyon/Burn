@@ -1,0 +1,41 @@
+name: "Setup Rokit Toolchain"
+description: "Install Rokit, authenticate GitHub API calls with GITHUB_TOKEN, and install rokit.toml tools."
+
+inputs:
+  token:
+    description: "GitHub token used to authenticate Rokit API requests"
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore Rokit tool cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/.rokit
+        key: rokit-v1.2.0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rokit.toml') }}
+
+    - name: Install Rokit and toolchain
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.token }}
+      run: |
+        mkdir -p "$HOME/.rokit/bin"
+        if [ ! -x "$HOME/.rokit/bin/rokit" ]; then
+          curl -fsSL \
+            "https://github.com/rojo-rbx/rokit/releases/download/v1.2.0/rokit-1.2.0-linux-x86_64.zip" \
+            -o /tmp/rokit.zip
+          unzip -o -q /tmp/rokit.zip -d "$HOME/.rokit/bin"
+          chmod +x "$HOME/.rokit/bin/rokit"
+          rm -f /tmp/rokit.zip
+        fi
+        export PATH="$HOME/.rokit/bin:$PATH"
+        if [ -n "$GITHUB_TOKEN" ]; then
+          rokit authenticate github --token "$GITHUB_TOKEN" --skip-verify
+        fi
+        rokit install --no-trust-check
+        if [ -n "$GITHUB_TOKEN" ]; then
+          rokit authenticate github --remove
+        fi
+        echo "$HOME/.rokit/bin" >> "$GITHUB_PATH"
