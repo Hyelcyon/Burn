@@ -1,13 +1,13 @@
 [package]
 name = "hyelcyon/burn"
-version = "0.2.0"
+version = "0.2.1"
 registry = "https://github.com/UpliftGames/wally-index"
 realm = "shared"
 description = "Compact, high-performance binary networking library for Roblox built on Luau buffer"
 license = "MIT"
 authors = ["Hyelcyon"]
 exclude = ["**"]
-include = ["out", "out/**", "default.project.json", "wally.toml", "LICENSE"]
+include = ["src", "src/**", "default.project.json", "wally.toml", "LICENSE"]
 
 [dependencies]
 
