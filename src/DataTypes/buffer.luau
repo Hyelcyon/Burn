@@ -1,11 +1,7 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
---[=[
-	@within DataTypes
-	Raw binary buffer TypeDescriptor prefixed with a 4-byte (u32) byte length.
-]=]
 @native
 const function write(buf: buffer, offset: number, value: buffer): number
 	const len = buffer.len(value)

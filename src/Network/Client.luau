@@ -2,13 +2,13 @@
 
 const RunService = game:GetService("RunService")
 
-const Constants = require("@src/Constants")
-const Types = require("@src/Types")
-const Registry = require("@packet/Registry")
-const ByteBuffer = require("@buffer/ByteBuffer")
-const Channel = require("@network/Channel")
-const OutgoingQueue = require("@network/OutgoingQueue")
-const InstanceCodec = require("@datatypes/Instance")
+const Constants = require(script.Parent.Parent.Constants)
+const Types = require(script.Parent.Parent.Types)
+const Registry = require(script.Parent.Parent.Packet.Registry)
+const ByteBuffer = require(script.Parent.Parent.Buffer.ByteBuffer)
+const Channel = require(script.Parent.Channel)
+const OutgoingQueue = require(script.Parent.OutgoingQueue)
+const InstanceCodec = require(script.Parent.Parent.DataTypes.Instance)
 
 export type Connection = Types.Connection
 
@@ -19,13 +19,6 @@ type ListenerNode = {
 	prev: ListenerNode?,
 }
 
---[=[
-	@class Client
-	@client
-	@within Burn
-	Client-side networking module handling packet dispatch, stream frame validation,
-	and synchronous two-way request invocations.
-]=]
 const Client = {}
 
 local listenerHeads: { [number]: ListenerNode? } = {}
@@ -46,7 +39,6 @@ const function decodeAndDispatch(rawBuf: buffer, rawInstances: { Instance }?, ex
 		const payloadStart = offset + Constants.HEADER_SIZE
 		const nextOffset = payloadStart + payloadLen
 
-		-- Guard against truncated frames where the advertised payload exceeds the buffer.
 		if nextOffset > bufLen then
 			break
 		end
@@ -72,8 +64,6 @@ const function decodeAndDispatch(rawBuf: buffer, rawInstances: { Instance }?, ex
 				const data = res1
 				const readEndOffset = res2
 
-				-- Deserializer must consume exactly the advertised payload bytes.
-				-- Any discrepancy indicates stream corruption or schema drift; skip packet to prevent desync.
 				if typeof(readEndOffset) == "number" and readEndOffset ~= nextOffset then
 					warn(
 						`[Burn] Packet '{packetDef.name}' payload desync: read end {readEndOffset}, expected {nextOffset}`
@@ -128,24 +118,21 @@ const function ensureListening()
 	end)
 end
 
-function Client.send<T>(packetDef: Types.PacketHandle<T>, data: T)
-	OutgoingQueue.clientEnqueue(packetDef, data)
+function Client.send<P>(packetDef: P & Types.ErasedPacketDefinition, data: Types.InferType<P>)
+	OutgoingQueue.clientEnqueue(packetDef :: Types.PacketHandle<Types.InferType<P>>, data)
 end
 
-function Client.sendImmediate<T>(packetDef: Types.PacketHandle<T>, data: T)
-	OutgoingQueue.clientSendImmediate(packetDef, data)
+function Client.sendImmediate<P>(packetDef: P & Types.ErasedPacketDefinition, data: Types.InferType<P>)
+	OutgoingQueue.clientSendImmediate(packetDef :: Types.PacketHandle<Types.InferType<P>>, data)
 end
 
---[=[
-	Registers a persistent packet listener. Returns a Connection whose `:disconnect()`
-	unlinks the node in O(1) time without shifting listener arrays.
-]=]
-function Client.on<T>(packetDef: Types.PacketHandle<T>, listener: (T) -> ()): Connection
-	if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
-		error(`Cannot register event listener for Request packet '{packetDef.name}'`)
+function Client.on<P>(packetDef: P & Types.ErasedPacketDefinition, listener: (Types.InferType<P>) -> ()): Connection
+	const def: Types.ErasedPacketDefinition = packetDef
+	if def.packetType ~= "Reliable" and def.packetType ~= "Unreliable" then
+		error(`Cannot register event listener for Request packet '{def.name}'`)
 	end
 
-	const packetId = packetDef.id
+	const packetId = def.id
 	const node: ListenerNode = {
 		callback = listener :: (unknown) -> (),
 		connected = true,
@@ -193,60 +180,60 @@ function Client.on<T>(packetDef: Types.PacketHandle<T>, listener: (T) -> ()): Co
 	}
 end
 
---[=[
-	Sends a two-way request to the server and returns the decoded response, or nil on failure.
-	@yields
-]=]
-function Client.invoke<Req, ResD>(packetDef: Types.PacketHandle<Req>, responseSchema: ResD, data: Req): Types.InferType<ResD>?
+function Client.invoke<P, ResD>(
+	packetDef: P & Types.ErasedPacketDefinition,
+	responseSchema: ResD & Types.AnyTypeDescriptor,
+	data: Types.InferType<P>
+): Types.InferType<ResD>?
+	type Req = Types.InferType<P>
 	type Res = Types.InferType<ResD>
-	if packetDef.packetType ~= "Request" then
-		error(`Client.invoke requires a packet with packetType == 'Request' (got '{packetDef.packetType}')`)
+	const def: Types.ErasedPacketDefinition = packetDef
+	if def.packetType ~= "Request" then
+		error(`Client.invoke requires a packet with packetType == 'Request' (got '{def.packetType}')`)
 	end
 
 	local reqInstances: { Instance } = {}
 	InstanceCodec.setOutgoingInstances(reqInstances)
 
 	local reqBuf: buffer
-	const schemaSize = packetDef.schema.size
+	const schemaSize = def.schema.size
+	const writeFn = def.schema.write :: (buf: buffer, offset: number, value: Req) -> number
 	if typeof(schemaSize) == "number" then
-		-- Fast path: Known fixed schema size allows zero-copy serialization directly into wire buffer.
 		if schemaSize > Constants.MAX_PAYLOAD_SIZE then
 			InstanceCodec.setOutgoingInstances(nil)
 			error(`Request payload ({schemaSize} bytes) exceeds limit ({Constants.MAX_PAYLOAD_SIZE} bytes)`)
 		end
 		reqBuf = buffer.create(Constants.HEADER_SIZE + schemaSize)
-		buffer.writeu8(reqBuf, 0, packetDef.id)
+		buffer.writeu8(reqBuf, 0, def.id)
 		buffer.writeu16(reqBuf, 1, schemaSize)
-		const writtenEnd = packetDef.schema.write(reqBuf, Constants.HEADER_SIZE, data)
+		const writtenEnd = writeFn(reqBuf, Constants.HEADER_SIZE, data)
 		if writtenEnd ~= Constants.HEADER_SIZE + schemaSize then
 			InstanceCodec.setOutgoingInstances(nil)
 			error(
-				`[Burn] Fixed-size schema '{packetDef.name}' wrote {writtenEnd - Constants.HEADER_SIZE} bytes, expected {schemaSize}`
+				`[Burn] Fixed-size schema '{def.name}' wrote {writtenEnd - Constants.HEADER_SIZE} bytes, expected {schemaSize}`
 			)
 		end
 	else
-		-- Dynamic path: Serialize into reusable thread-local scratch buffer first, then copy exact payload.
-		const scratch = ByteBuffer.getScratch()
-		ByteBuffer.ensureCapacity(scratch, Constants.MAX_PACKET_SIZE)
-		const reqLen = packetDef.schema.write(scratch.raw, 0, data)
+		const scratchRaw = ByteBuffer.getScratchRaw()
+		const reqLen = writeFn(scratchRaw, 0, data)
 		if reqLen < 0 or reqLen > Constants.MAX_PAYLOAD_SIZE then
 			InstanceCodec.setOutgoingInstances(nil)
 			error(`Request payload ({reqLen} bytes) exceeds limit ({Constants.MAX_PAYLOAD_SIZE} bytes)`)
 		end
 
 		reqBuf = buffer.create(Constants.HEADER_SIZE + reqLen)
-		buffer.writeu8(reqBuf, 0, packetDef.id)
+		buffer.writeu8(reqBuf, 0, def.id)
 		buffer.writeu16(reqBuf, 1, reqLen)
 		if reqLen > 0 then
-			buffer.copy(reqBuf, Constants.HEADER_SIZE, scratch.raw, 0, reqLen)
+			buffer.copy(reqBuf, Constants.HEADER_SIZE, scratchRaw, 0, reqLen)
 		end
 	end
 
 	InstanceCodec.setOutgoingInstances(nil)
 
-	const invokeOk, resBuf, resInstances = pcall(function()
-		return Channel.getRequestFunction():InvokeServer(reqBuf, if #reqInstances > 0 then reqInstances else nil)
-	end)
+	const reqFn = Channel.getRequestFunction()
+	const invokeOk, resBuf, resInstances =
+		pcall(reqFn.InvokeServer, reqFn, reqBuf, if #reqInstances > 0 then reqInstances else nil)
 	if not invokeOk or typeof(resBuf) ~= "buffer" then
 		return nil
 	end
@@ -259,7 +246,7 @@ function Client.invoke<Req, ResD>(packetDef: Types.PacketHandle<Req>, responseSc
 	const resPacketId = buffer.readu8(resBuf, 0)
 	const resPayloadLen = buffer.readu16(resBuf, 1)
 	const expectedEnd = Constants.HEADER_SIZE + resPayloadLen
-	if resPacketId ~= packetDef.id or expectedEnd ~= resBufLen then
+	if resPacketId ~= def.id or expectedEnd ~= resBufLen then
 		return nil
 	end
 

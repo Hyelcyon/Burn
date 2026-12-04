@@ -1,11 +1,7 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
---[=[
-	@within DataTypes
-	Signed 8-bit integer TypeDescriptor (range [-128, 127]).
-]=]
 @native
 const function write(buf: buffer, offset: number, value: number): number
 	buffer.writei8(buf, offset, value)

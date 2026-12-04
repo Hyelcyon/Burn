@@ -1,11 +1,7 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
---[=[
-	@class Cursor
-	Sequential read cursor tracking byte offset into an underlying buffer.
-]=]
 export type Cursor = {
 	raw: buffer,
 	offset: number,
@@ -28,9 +24,6 @@ export type Cursor = {
 const Cursor = {}
 Cursor.__index = Cursor
 
---[=[
-	Wraps a buffer into a Cursor starting at `initialOffset` (defaults to 0).
-]=]
 @native
 function Cursor.new(raw: buffer, initialOffset: number?): Cursor
 	return setmetatable({
@@ -140,9 +133,6 @@ function Cursor.readString(self: Cursor, count: number): string
 	return value
 end
 
---[=[
-	Advances the cursor offset by `count` bytes without decoding data.
-]=]
 @native
 function Cursor.skip(self: Cursor, count: number): ()
 	const bufLen = buffer.len(self.raw)
@@ -152,17 +142,18 @@ function Cursor.skip(self: Cursor, count: number): ()
 	self.offset += count
 end
 
---[=[
-	Advances the cursor offset past the encoded representation using the descriptor's `skip` logic.
-]=]
 @native
 function Cursor.skipType<T>(self: Cursor, descriptor: Types.TypeDescriptor<T>): ()
-	self.offset = descriptor.skip(self.raw, self.offset)
+	const nextOffset = descriptor.skip(self.raw, self.offset)
+	const bufLen = buffer.len(self.raw)
+	if nextOffset > bufLen then
+		error(
+			`[Burn] Cursor buffer underflow skipping type at offset {self.offset} (nextOffset {nextOffset}, bufLen {bufLen})`
+		)
+	end
+	self.offset = nextOffset
 end
 
---[=[
-	Deserializes a value using the descriptor's `read` logic and advances cursor offset.
-]=]
 @native
 function Cursor.readType<T>(self: Cursor, descriptor: Types.TypeDescriptor<T>): T
 	local value: T
@@ -170,17 +161,11 @@ function Cursor.readType<T>(self: Cursor, descriptor: Types.TypeDescriptor<T>): 
 	return value
 end
 
---[=[
-	Returns the number of unread bytes remaining before end of buffer.
-]=]
 @native
 function Cursor.remaining(self: Cursor): number
 	return math.max(0, buffer.len(self.raw) - self.offset)
 end
 
---[=[
-	Returns whether the cursor offset has reached or exceeded buffer capacity.
-]=]
 @native
 function Cursor.isEOF(self: Cursor): boolean
 	return self.offset >= buffer.len(self.raw)

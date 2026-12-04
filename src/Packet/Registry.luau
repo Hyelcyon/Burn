@@ -1,16 +1,11 @@
 --!strict
 
-const Constants = require("@src/Constants")
-const Types = require("@src/Types")
-const Definition = require("@packet/Definition")
+const Constants = require(script.Parent.Parent.Constants)
+const Types = require(script.Parent.Parent.Types)
+const Definition = require(script.Parent.Definition)
 
 export type PacketOptions = Types.PacketOptions
 
---[=[
-	@class Registry
-	@within Packet
-	Central registry mapping unique packet names and 1-byte wire IDs (0-255).
-]=]
 const Registry = {}
 
 local packetsById: { [number]: Types.ErasedPacketDefinition } = {}
@@ -19,18 +14,16 @@ local nextAutoId = 1
 
 Registry.rawById = packetsById
 
---[=[
-	Registers a packet definition with a unique name, wire transport type, and payload schema.
-	Allocates the lowest available numeric ID if none is explicitly specified.
-]=]
 function Registry.register<D>(
 	name: string,
 	packetType: Types.PacketType,
-	schema: D,
+	schema: D & Types.AnyTypeDescriptor,
 	optionsOrId: (number | PacketOptions | Types.PacketPriority)?,
 	maybePriority: Types.PacketPriority?
 ): Types.PacketDefinition<Types.InferType<D>>
-	assert(packetsByName[name] == nil, `Packet '{name}' is already registered`)
+	if packetsByName[name] ~= nil then
+		error(`Packet '{name}' is already registered`)
+	end
 
 	local explicitId: number?
 	local priority: Types.PacketPriority? = maybePriority
@@ -62,12 +55,10 @@ function Registry.register<D>(
 			explicitId >= 0 and explicitId <= Constants.MAX_PACKET_ID,
 			`Packet ID must be between 0 and {Constants.MAX_PACKET_ID}`
 		)
-		assert(
-			packetsById[explicitId] == nil,
-			`Packet ID {explicitId} is already in use by '{if packetsById[explicitId]
-				then packetsById[explicitId].name
-				else ""}'`
-		)
+		const existing = packetsById[explicitId]
+		if existing ~= nil then
+			error(`Packet ID {explicitId} is already in use by '{existing.name}'`)
+		end
 		id = explicitId
 	end
 

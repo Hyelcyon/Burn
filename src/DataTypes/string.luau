@@ -1,11 +1,7 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
---[=[
-	@within DataTypes
-	UTF-8 string TypeDescriptor prefixed with a 2-byte (u16) length (max 65,535 bytes).
-]=]
 @native
 const function write(buf: buffer, offset: number, value: string): number
 	const len = #value

@@ -1,6 +1,6 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
 export type function InferStructType(T: type)
 	if not T:is("table") then
@@ -21,7 +21,7 @@ export type function InferStructType(T: type)
 			if readProp and readProp:is("function") then
 				const rets = readProp:returns().head
 				if rets and #rets > 0 then
-					resultTable:setproperty(key, rets[1])
+					resultTable:setreadproperty(key, rets[1])
 				end
 			end
 		end
@@ -32,38 +32,28 @@ end
 export type StructDescriptor<F> = Types.TypeDescriptor<InferStructType<F>>
 export type InferStruct<F> = InferStructType<F>
 
-type FieldEntry = {
-	key: string,
-	desc: Types.AnyTypeDescriptor,
-}
-
---[=[
-	@within DataTypes
-	Creates a structured record TypeDescriptor from a map of field descriptors.
-	Fields are serialized in lexicographical order to guarantee wire-format stability.
-]=]
 const function Struct<F>(fields: F & { read [string]: Types.AnyTypeDescriptor }): StructDescriptor<F>
 	type T = InferStructType<F>
 
 	const fieldMap: { read [string]: Types.AnyTypeDescriptor } = fields
 
-	-- Luau hash map iteration order is non-deterministic. Sorting keys lexicographically
-	-- guarantees an identical binary layout across sender and receiver runtimes.
-	const keys: { string } = {}
+	const fieldKeys: { string } = {}
 	for k in fieldMap do
-		table.insert(keys, k)
+		table.insert(fieldKeys, k)
 	end
-	table.sort(keys)
+	table.sort(fieldKeys)
 
-	const orderedFields: { FieldEntry } = {}
+	const fieldCount = #fieldKeys
 	local totalFixedSize: number? = 0
 
-	for _, k in keys do
-		const desc = fieldMap[k]
-		table.insert(orderedFields, {
-			key = k,
-			desc = desc,
-		})
+	const fieldWrites: { (buf: buffer, offset: number, value: unknown) -> number } = {}
+	const fieldReads: { (buf: buffer, offset: number) -> (unknown, number) } = {}
+	const fieldSkips: { (buf: buffer, offset: number) -> number } = {}
+
+	const template: { [string]: unknown } = {}
+	for i = 1, fieldCount do
+		const key = fieldKeys[i]
+		const desc = fieldMap[key]
 		if totalFixedSize ~= nil then
 			const descSize = desc.size
 			if descSize ~= nil then
@@ -72,31 +62,15 @@ const function Struct<F>(fields: F & { read [string]: Types.AnyTypeDescriptor })
 				totalFixedSize = nil
 			end
 		end
-	end
-
-	const fieldCount = #orderedFields
-
-	const fieldKeys = table.create(fieldCount, "")
-	const fieldWrites: { (buf: buffer, offset: number, value: unknown) -> number } = {}
-	const fieldReads: { (buf: buffer, offset: number) -> (unknown, number) } = {}
-	const fieldSkips: { (buf: buffer, offset: number) -> number } = {}
-
-	-- Pre-shaped template: table.clone(template) leverages the VM's fast allocation path
-	-- with pre-allocated hash node capacity matching the struct shape.
-	const template: { [string]: unknown } = {}
-	for i = 1, fieldCount do
-		const entry = orderedFields[i]
-		fieldKeys[i] = entry.key
-		fieldWrites[i] = entry.desc.write :: (buf: buffer, offset: number, value: unknown) -> number
-		fieldReads[i] = entry.desc.read
-		fieldSkips[i] = entry.desc.skip
-		template[entry.key] = false
+		fieldWrites[i] = desc.write :: (buf: buffer, offset: number, value: unknown) -> number
+		fieldReads[i] = desc.read
+		fieldSkips[i] = desc.skip
+		template[key] = false
 	end
 
 	local write: (buf: buffer, offset: number, value: T) -> number
 	local read: (buf: buffer, offset: number) -> (T, number)
 
-	-- Specialized 1-6 field implementations eliminate loop counters and dynamic table lookup overhead.
 	if fieldCount == 1 then
 		const k1 = fieldKeys[1]
 		const w1 = fieldWrites[1]
@@ -301,7 +275,6 @@ const function Struct<F>(fields: F & { read [string]: Types.AnyTypeDescriptor })
 	local skip: (buf: buffer, offset: number) -> number
 	if totalFixedSize ~= nil then
 		const fixedSize = totalFixedSize
-		-- O(1) skip: When every field has a known fixed size, advance the offset directly without memory access.
 		@native
 		local function skipFixed(_buf: buffer, offset: number): number
 			return offset + fixedSize

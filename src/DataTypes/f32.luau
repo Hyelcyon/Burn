@@ -1,11 +1,7 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
---[=[
-	@within DataTypes
-	32-bit IEEE 754 single-precision floating-point TypeDescriptor (4 bytes, little-endian).
-]=]
 @native
 const function write(buf: buffer, offset: number, value: number): number
 	buffer.writef32(buf, offset, value)

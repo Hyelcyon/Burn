@@ -3,11 +3,11 @@
 const RunService = game:GetService("RunService")
 const Players = game:GetService("Players")
 
-const Constants = require("@src/Constants")
-const Types = require("@src/Types")
-const ByteBuffer = require("@buffer/ByteBuffer")
-const Channel = require("@network/Channel")
-const InstanceCodec = require("@datatypes/Instance")
+const Constants = require(script.Parent.Parent.Constants)
+const Types = require(script.Parent.Parent.Types)
+const ByteBuffer = require(script.Parent.Parent.Buffer.ByteBuffer)
+const Channel = require(script.Parent.Channel)
+const InstanceCodec = require(script.Parent.Parent.DataTypes.Instance)
 
 type PriorityQueues = {
 	totalSize: number,
@@ -15,13 +15,9 @@ type PriorityQueues = {
 	[number]: ByteBuffer.ByteBuffer,
 }
 
---[=[
-	@class OutgoingQueue
-	@within Network
-	Frame-batched outgoing network queue supporting transmission priorities,
-	proactive MTU splitting, and side-car Instance replication.
-]=]
 const OutgoingQueue = {}
+
+const isServer = RunService:IsServer()
 
 const function createPriorityQueues(): PriorityQueues
 	return {
@@ -49,7 +45,6 @@ local isReliablePlayerDirty: { [Player]: boolean? } = setmetatable({} :: { [Play
 local activeUnreliablePlayers: { Player } = {}
 local isUnreliablePlayerDirty: { [Player]: boolean? } = setmetatable({} :: { [Player]: boolean? }, { __mode = "k" })
 
--- Weak-keyed set to prevent memory leaks while verifying player validity during disconnect.
 local removingPlayers = setmetatable({} :: { [Player]: boolean? }, { __mode = "k" })
 local isInitialized = false
 
@@ -57,66 +52,61 @@ const function isPlayerActive(player: Player): boolean
 	return not removingPlayers[player] and player.Parent == Players
 end
 
-@native
-const function fireServerFlush(isUnreliable: boolean, buf: buffer, instances: { Instance }?)
+const function markPlayerDirty(player: Player, isUnreliable: boolean)
 	if isUnreliable then
-		const event = Channel.getUnreliableEvent()
-		if instances ~= nil then
-			event:FireServer(buf, instances)
-		else
-			event:FireServer(buf)
+		if not isUnreliablePlayerDirty[player] then
+			isUnreliablePlayerDirty[player] = true
+			table.insert(activeUnreliablePlayers, player)
 		end
 	else
-		const event = Channel.getReliableEvent()
-		if instances ~= nil then
-			event:FireServer(buf, instances)
-		else
-			event:FireServer(buf)
+		if not isReliablePlayerDirty[player] then
+			isReliablePlayerDirty[player] = true
+			table.insert(activeReliablePlayers, player)
 		end
+	end
+end
+
+@native
+const function fireServerFlush(isUnreliable: boolean, buf: buffer, instances: { Instance }?)
+	const event = if isUnreliable then Channel.getUnreliableEvent() else Channel.getReliableEvent()
+	if instances ~= nil then
+		(event :: RemoteEvent):FireServer(buf, instances)
+	else
+		(event :: RemoteEvent):FireServer(buf)
 	end
 end
 
 @native
 const function fireClientFlush(player: Player, isUnreliable: boolean, buf: buffer, instances: { Instance }?)
-	if isUnreliable then
-		const event = Channel.getUnreliableEvent()
-		if instances ~= nil then
-			event:FireClient(player, buf, instances)
-		else
-			event:FireClient(player, buf)
-		end
+	const event = if isUnreliable then Channel.getUnreliableEvent() else Channel.getReliableEvent()
+	if instances ~= nil then
+		(event :: RemoteEvent):FireClient(player, buf, instances)
 	else
-		const event = Channel.getReliableEvent()
-		if instances ~= nil then
-			event:FireClient(player, buf, instances)
-		else
-			event:FireClient(player, buf)
-		end
+		(event :: RemoteEvent):FireClient(player, buf)
 	end
 end
 
 @native
 const function fireAllClientsFlush(isUnreliable: boolean, buf: buffer, instances: { Instance }?)
-	if isUnreliable then
-		const event = Channel.getUnreliableEvent()
-		if instances ~= nil then
-			event:FireAllClients(buf, instances)
-		else
-			event:FireAllClients(buf)
-		end
+	const event = if isUnreliable then Channel.getUnreliableEvent() else Channel.getReliableEvent()
+	if instances ~= nil then
+		(event :: RemoteEvent):FireAllClients(buf, instances)
 	else
-		const event = Channel.getReliableEvent()
-		if instances ~= nil then
-			event:FireAllClients(buf, instances)
-		else
-			event:FireAllClients(buf)
-		end
+		(event :: RemoteEvent):FireAllClients(buf)
 	end
 end
 
--- Concatenates queues in descending priority order (Max [4], High [3], Medium [2], Low [1]).
--- If all data belongs to a single priority, compacts that buffer directly to avoid allocation.
--- Side-car instances are extracted and reset atomically with the buffer payload.
+@native
+const function dispatchFlush(isUnreliable: boolean, buf: buffer, instances: { Instance }?, targetPlayer: Player?)
+	if not isServer then
+		fireServerFlush(isUnreliable, buf, instances)
+	elseif targetPlayer ~= nil then
+		fireClientFlush(targetPlayer, isUnreliable, buf, instances)
+	else
+		fireAllClientsFlush(isUnreliable, buf, instances)
+	end
+end
+
 @native
 const function flushPriorityQueues(queues: PriorityQueues): (buffer?, { Instance }?)
 	const total = queues.totalSize
@@ -156,25 +146,14 @@ const function flushPriorityQueues(queues: PriorityQueues): (buffer?, { Instance
 
 	const out = buffer.create(total)
 	local offset = 0
-	if s4 > 0 then
-		buffer.copy(out, offset, queues[4].raw, 0, s4)
-		offset += s4
-		ByteBuffer.reset(queues[4])
-	end
-	if s3 > 0 then
-		buffer.copy(out, offset, queues[3].raw, 0, s3)
-		offset += s3
-		ByteBuffer.reset(queues[3])
-	end
-	if s2 > 0 then
-		buffer.copy(out, offset, queues[2].raw, 0, s2)
-		offset += s2
-		ByteBuffer.reset(queues[2])
-	end
-	if s1 > 0 then
-		buffer.copy(out, offset, queues[1].raw, 0, s1)
-		offset += s1
-		ByteBuffer.reset(queues[1])
+	for priority = 4, 1, -1 do
+		const q = queues[priority]
+		const qSize = q.size
+		if qSize > 0 then
+			buffer.copy(out, offset, q.raw, 0, qSize)
+			offset += qSize
+			ByteBuffer.reset(q)
+		end
 	end
 
 	return out, outInstances
@@ -201,8 +180,6 @@ const function serializeToScratch<T>(packetDef: Types.PacketHandle<T>, data: T):
 	return scratchRaw, payloadLen
 end
 
--- Zero-copy fast path: when the schema has a known fixed size, serializes directly
--- into the destination buffer to avoid intermediate scratch copying.
 @native
 const function writeFixedToBuffer<T>(
 	queues: PriorityQueues,
@@ -255,6 +232,68 @@ const function writeSerializedToBuffer(
 end
 
 @native
+const function enqueueToQueues<T>(
+	targetQueues: PriorityQueues,
+	packetDef: Types.PacketHandle<T>,
+	data: T,
+	canFlushNow: boolean,
+	targetPlayer: Player?
+)
+	if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
+		error(`Packet '{packetDef.name}' has type '{packetDef.packetType}' and cannot be sent as an event`)
+	end
+
+	const isUnreliable = packetDef.packetType == "Unreliable"
+	const maxLimit = if isUnreliable then Constants.MAX_UNRELIABLE_BYTES else Constants.MAX_PACKET_SIZE
+	const priorityIndex = packetDef.priorityIndex
+	const schemaSize = packetDef.schema.size
+
+	if typeof(schemaSize) == "number" then
+		const packetTotal = Constants.HEADER_SIZE + schemaSize
+		if packetTotal > maxLimit then
+			error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
+		end
+		const totalQueued = targetQueues.totalSize
+		if canFlushNow and totalQueued > 0 and totalQueued + packetTotal > maxLimit then
+			const flushed, flushedInst = flushPriorityQueues(targetQueues)
+			if flushed ~= nil then
+				dispatchFlush(isUnreliable, flushed, flushedInst, targetPlayer)
+			end
+		end
+
+		InstanceCodec.setOutgoingInstances(targetQueues.instances)
+		const ok, err = pcall(writeFixedToBuffer, targetQueues, priorityIndex, packetDef, schemaSize, data)
+		InstanceCodec.setOutgoingInstances(nil)
+		if not ok then
+			error(err)
+		end
+		return
+	end
+
+	InstanceCodec.setOutgoingInstances(targetQueues.instances)
+	const ok, scratchOrErr, payloadLen = pcall(serializeToScratch, packetDef, data)
+	InstanceCodec.setOutgoingInstances(nil)
+	if not ok then
+		error(scratchOrErr)
+	end
+
+	const scratchRaw = scratchOrErr :: buffer
+	const packetTotal = Constants.HEADER_SIZE + payloadLen
+	if packetTotal > maxLimit then
+		error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
+	end
+	const totalQueued = targetQueues.totalSize
+	if canFlushNow and totalQueued > 0 and totalQueued + packetTotal > maxLimit then
+		const flushed, flushedInst = flushPriorityQueues(targetQueues)
+		if flushed ~= nil then
+			dispatchFlush(isUnreliable, flushed, flushedInst, targetPlayer)
+		end
+	end
+
+	writeSerializedToBuffer(targetQueues, priorityIndex, packetDef.id, scratchRaw, payloadLen)
+end
+
+@native
 const function buildImmediateBuffer<T>(packetDef: Types.PacketHandle<T>, data: T): (buffer, { Instance }?)
 	if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
 		error(`Packet '{packetDef.name}' has type '{packetDef.packetType}' and cannot be sent as an event`)
@@ -263,8 +302,10 @@ const function buildImmediateBuffer<T>(packetDef: Types.PacketHandle<T>, data: T
 	local instances: { Instance } = {}
 	InstanceCodec.setOutgoingInstances(instances)
 
-	local ok: boolean, resBuf: buffer?, resErr: unknown? = true, nil, nil
+	local resBuf: buffer? = nil
+	local resErr: unknown? = nil
 	const schemaSize = packetDef.schema.size
+
 	if typeof(schemaSize) == "number" then
 		const packetTotal = Constants.HEADER_SIZE + schemaSize
 		if packetDef.packetType == "Unreliable" and packetTotal > Constants.MAX_UNRELIABLE_BYTES then
@@ -274,37 +315,31 @@ const function buildImmediateBuffer<T>(packetDef: Types.PacketHandle<T>, data: T
 			)
 		end
 
-		local out = buffer.create(packetTotal)
+		const out = buffer.create(packetTotal)
 		buffer.writeu8(out, 0, packetDef.id)
 		buffer.writeu16(out, 1, schemaSize)
 		const payloadStart = Constants.HEADER_SIZE
-		local nextOffset = 0
-		ok, resErr = pcall(function()
-			nextOffset = packetDef.schema.write(out, payloadStart, data)
-		end)
+		const ok, nextOffsetOrErr = pcall(packetDef.schema.write, out, payloadStart, data)
 		if ok then
-			const writtenLen = nextOffset - payloadStart
+			const writtenLen = (nextOffsetOrErr :: number) - payloadStart
 			if writtenLen ~= schemaSize then
-				ok = false
 				resErr = `Packet '{packetDef.name}' wrote {writtenLen} bytes, expected fixed size {schemaSize}`
 			else
 				resBuf = out
 			end
+		else
+			resErr = nextOffsetOrErr
 		end
 	else
-		local scratchRaw: buffer? = nil
-		local payloadLen = 0
-		ok, resErr = pcall(function()
-			scratchRaw, payloadLen = serializeToScratch(packetDef, data)
-		end)
-		if ok and scratchRaw ~= nil then
+		const ok, scratchOrErr, payloadLen = pcall(serializeToScratch, packetDef, data)
+		if ok then
+			const scratchRaw = scratchOrErr :: buffer
 			const packetTotal = Constants.HEADER_SIZE + payloadLen
 			if packetDef.packetType == "Unreliable" and packetTotal > Constants.MAX_UNRELIABLE_BYTES then
-				ok = false
 				resErr =
 					`Unreliable packet '{packetDef.name}' ({packetTotal} bytes) exceeds {Constants.MAX_UNRELIABLE_BYTES} bytes`
 			else
-				local out = buffer.create(packetTotal)
+				const out = buffer.create(packetTotal)
 				buffer.writeu8(out, 0, packetDef.id)
 				buffer.writeu16(out, 1, payloadLen)
 				if payloadLen > 0 then
@@ -312,6 +347,8 @@ const function buildImmediateBuffer<T>(packetDef: Types.PacketHandle<T>, data: T
 				end
 				resBuf = out
 			end
+		else
+			resErr = scratchOrErr
 		end
 	end
 
@@ -333,15 +370,36 @@ const function getPlayerQueues(dict: { [Player]: PriorityQueues? }, player: Play
 	return created
 end
 
+const function flushActivePlayers(
+	activePlayers: { Player },
+	playerDict: { [Player]: PriorityQueues? },
+	dirtyDict: { [Player]: boolean? },
+	isUnreliable: boolean
+)
+	for _, player in activePlayers do
+		const pQueues = playerDict[player]
+		if not isPlayerActive(player) then
+			playerDict[player] = nil
+		elseif pQueues ~= nil then
+			const buf, inst = flushPriorityQueues(pQueues)
+			if buf ~= nil then
+				fireClientFlush(player, isUnreliable, buf, inst)
+			end
+		end
+	end
+	table.clear(dirtyDict)
+	table.clear(activePlayers)
+end
+
 function OutgoingQueue.init()
 	if isInitialized then
 		return
 	end
 	isInitialized = true
 
-	if RunService:IsServer() then
-		Channel.init()
+	Channel.init()
 
+	if isServer then
 		Players.PlayerRemoving:Connect(function(player)
 			removingPlayers[player] = true
 			playerReliable[player] = nil
@@ -361,37 +419,10 @@ function OutgoingQueue.init()
 				fireAllClientsFlush(true, bUnrel, bUnrelInst)
 			end
 
-			for _, player in activeReliablePlayers do
-				const pQueues = playerReliable[player]
-				if not isPlayerActive(player) then
-					playerReliable[player] = nil
-				elseif pQueues ~= nil then
-					const pRel, pRelInst = flushPriorityQueues(pQueues)
-					if pRel ~= nil then
-						fireClientFlush(player, false, pRel, pRelInst)
-					end
-				end
-			end
-			table.clear(isReliablePlayerDirty)
-			table.clear(activeReliablePlayers)
-
-			for _, player in activeUnreliablePlayers do
-				const pQueues = playerUnreliable[player]
-				if not isPlayerActive(player) then
-					playerUnreliable[player] = nil
-				elseif pQueues ~= nil then
-					const pUnrel, pUnrelInst = flushPriorityQueues(pQueues)
-					if pUnrel ~= nil then
-						fireClientFlush(player, true, pUnrel, pUnrelInst)
-					end
-				end
-			end
-			table.clear(isUnreliablePlayerDirty)
-			table.clear(activeUnreliablePlayers)
+			flushActivePlayers(activeReliablePlayers, playerReliable, isReliablePlayerDirty, false)
+			flushActivePlayers(activeUnreliablePlayers, playerUnreliable, isUnreliablePlayerDirty, true)
 		end)
 	else
-		Channel.init()
-
 		RunService.Heartbeat:Connect(function()
 			if not Channel.isReady() then
 				return
@@ -418,59 +449,7 @@ function OutgoingQueue.clientEnqueue<T>(packetDef: Types.PacketHandle<T>, data: 
 
 	const isUnreliable = packetDef.packetType == "Unreliable"
 	const targetQueues = if isUnreliable then clientUnreliable else clientReliable
-	const maxLimit = if isUnreliable then Constants.MAX_UNRELIABLE_BYTES else Constants.MAX_PACKET_SIZE
-	const priorityIndex = packetDef.priorityIndex
-	const schemaSize = packetDef.schema.size
-
-	if typeof(schemaSize) == "number" then
-		if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
-			error(`Packet '{packetDef.name}' has type '{packetDef.packetType}' and cannot be sent as an event`)
-		end
-		const packetTotal = Constants.HEADER_SIZE + schemaSize
-		if packetTotal > maxLimit then
-			error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
-		end
-		const totalQueued = targetQueues.totalSize
-		if Channel.isReady() and totalQueued > 0 and totalQueued + packetTotal > maxLimit then
-			const flushed, flushedInst = flushPriorityQueues(targetQueues)
-			if flushed ~= nil then
-				fireServerFlush(isUnreliable, flushed, flushedInst)
-			end
-		end
-
-		InstanceCodec.setOutgoingInstances(targetQueues.instances)
-		const ok, err = pcall(writeFixedToBuffer, targetQueues, priorityIndex, packetDef, schemaSize, data)
-		InstanceCodec.setOutgoingInstances(nil)
-		if not ok then
-			error(err)
-		end
-		return
-	end
-
-	InstanceCodec.setOutgoingInstances(targetQueues.instances)
-	local scratchRaw: buffer? = nil
-	local payloadLen = 0
-	const ok, err = pcall(function()
-		scratchRaw, payloadLen = serializeToScratch(packetDef, data)
-	end)
-	InstanceCodec.setOutgoingInstances(nil)
-	if not ok or scratchRaw == nil then
-		error(err)
-	end
-
-	const packetTotal = Constants.HEADER_SIZE + payloadLen
-	if packetTotal > maxLimit then
-		error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
-	end
-	const totalQueued = targetQueues.totalSize
-	if Channel.isReady() and totalQueued > 0 and totalQueued + packetTotal > maxLimit then
-		const flushed, flushedInst = flushPriorityQueues(targetQueues)
-		if flushed ~= nil then
-			fireServerFlush(isUnreliable, flushed, flushedInst)
-		end
-	end
-
-	writeSerializedToBuffer(targetQueues, priorityIndex, packetDef.id, scratchRaw, payloadLen)
+	enqueueToQueues(targetQueues, packetDef, data, Channel.isReady(), nil)
 end
 
 @native
@@ -495,115 +474,33 @@ function OutgoingQueue.serverEnqueue<T>(player: Player, packetDef: Types.PacketH
 	const pQueues = if isUnreliable
 		then getPlayerQueues(playerUnreliable, player)
 		else getPlayerQueues(playerReliable, player)
-	const maxLimit = if isUnreliable then Constants.MAX_UNRELIABLE_BYTES else Constants.MAX_PACKET_SIZE
-	const priorityIndex = packetDef.priorityIndex
-	const schemaSize = packetDef.schema.size
-
-	if typeof(schemaSize) == "number" then
-		if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
-			error(`Packet '{packetDef.name}' has type '{packetDef.packetType}' and cannot be sent as an event`)
-		end
-		const packetTotal = Constants.HEADER_SIZE + schemaSize
-		if packetTotal > maxLimit then
-			error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
-		end
-		const totalQueued = pQueues.totalSize
-		if totalQueued > 0 and totalQueued + packetTotal > maxLimit then
-			const flushed, flushedInst = flushPriorityQueues(pQueues)
-			if flushed ~= nil then
-				fireClientFlush(player, isUnreliable, flushed, flushedInst)
-			end
-		end
-
-		InstanceCodec.setOutgoingInstances(pQueues.instances)
-		const ok, err = pcall(writeFixedToBuffer, pQueues, priorityIndex, packetDef, schemaSize, data)
-		InstanceCodec.setOutgoingInstances(nil)
-		if not ok then
-			error(err)
-		end
-
-		if isUnreliable then
-			if not isUnreliablePlayerDirty[player] then
-				isUnreliablePlayerDirty[player] = true
-				table.insert(activeUnreliablePlayers, player)
-			end
-		else
-			if not isReliablePlayerDirty[player] then
-				isReliablePlayerDirty[player] = true
-				table.insert(activeReliablePlayers, player)
-			end
-		end
-		return
-	end
-
-	InstanceCodec.setOutgoingInstances(pQueues.instances)
-	local scratchRaw: buffer? = nil
-	local payloadLen = 0
-	const ok, err = pcall(function()
-		scratchRaw, payloadLen = serializeToScratch(packetDef, data)
-	end)
-	InstanceCodec.setOutgoingInstances(nil)
-	if not ok or scratchRaw == nil then
-		error(err)
-	end
-
-	const packetTotal = Constants.HEADER_SIZE + payloadLen
-	if packetTotal > maxLimit then
-		error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
-	end
-	const totalQueued = pQueues.totalSize
-	if totalQueued > 0 and totalQueued + packetTotal > maxLimit then
-		const flushed, flushedInst = flushPriorityQueues(pQueues)
-		if flushed ~= nil then
-			fireClientFlush(player, isUnreliable, flushed, flushedInst)
-		end
-	end
-
-	writeSerializedToBuffer(pQueues, priorityIndex, packetDef.id, scratchRaw, payloadLen)
-	if isUnreliable then
-		if not isUnreliablePlayerDirty[player] then
-			isUnreliablePlayerDirty[player] = true
-			table.insert(activeUnreliablePlayers, player)
-		end
-	else
-		if not isReliablePlayerDirty[player] then
-			isReliablePlayerDirty[player] = true
-			table.insert(activeReliablePlayers, player)
-		end
-	end
+	enqueueToQueues(pQueues, packetDef, data, true, player)
+	markPlayerDirty(player, isUnreliable)
 end
 
--- Pre-serializes dynamic payload once into scratch buffer if no Instance side-cars are present,
--- bypassing duplicate serialization passes across multiple recipients.
 @native
 function OutgoingQueue.serverEnqueueList<T>(players: { Player }, packetDef: Types.PacketHandle<T>, data: T)
-	if #players == 0 then
+	const count = #players
+	if count == 0 then
+		return
+	end
+	if count == 1 then
+		OutgoingQueue.serverEnqueue(players[1], packetDef, data)
 		return
 	end
 	if not isInitialized then
 		OutgoingQueue.init()
 	end
-
-	const schemaSize = packetDef.schema.size
-	if typeof(schemaSize) == "number" then
-		for _, player in players do
-			if isPlayerActive(player) then
-				OutgoingQueue.serverEnqueue(player, packetDef, data)
-			end
-		end
-		return
+	if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
+		error(`Packet '{packetDef.name}' has type '{packetDef.packetType}' and cannot be sent as an event`)
 	end
 
 	local tempInstances: { Instance } = {}
 	InstanceCodec.setOutgoingInstances(tempInstances)
-	local scratchRaw: buffer? = nil
-	local payloadLen = 0
-	const ok, err = pcall(function()
-		scratchRaw, payloadLen = serializeToScratch(packetDef, data)
-	end)
+	const ok, scratchOrErr, payloadLen = pcall(serializeToScratch, packetDef, data)
 	InstanceCodec.setOutgoingInstances(nil)
-	if not ok or scratchRaw == nil then
-		error(err)
+	if not ok then
+		error(scratchOrErr)
 	end
 
 	if #tempInstances > 0 then
@@ -615,6 +512,7 @@ function OutgoingQueue.serverEnqueueList<T>(players: { Player }, packetDef: Type
 		return
 	end
 
+	const scratchRaw = scratchOrErr :: buffer
 	const isUnreliable = packetDef.packetType == "Unreliable"
 	const maxLimit = if isUnreliable then Constants.MAX_UNRELIABLE_BYTES else Constants.MAX_PACKET_SIZE
 	const priorityIndex = packetDef.priorityIndex
@@ -623,11 +521,10 @@ function OutgoingQueue.serverEnqueueList<T>(players: { Player }, packetDef: Type
 		error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
 	end
 
+	const playerDict = if isUnreliable then playerUnreliable else playerReliable
 	for _, player in players do
 		if isPlayerActive(player) then
-			const pQueues = if isUnreliable
-				then getPlayerQueues(playerUnreliable, player)
-				else getPlayerQueues(playerReliable, player)
+			const pQueues = getPlayerQueues(playerDict, player)
 			const totalQueued = pQueues.totalSize
 			if totalQueued > 0 and totalQueued + packetTotal > maxLimit then
 				const flushed, flushedInst = flushPriorityQueues(pQueues)
@@ -637,17 +534,7 @@ function OutgoingQueue.serverEnqueueList<T>(players: { Player }, packetDef: Type
 			end
 
 			writeSerializedToBuffer(pQueues, priorityIndex, packetDef.id, scratchRaw, payloadLen)
-			if isUnreliable then
-				if not isUnreliablePlayerDirty[player] then
-					isUnreliablePlayerDirty[player] = true
-					table.insert(activeUnreliablePlayers, player)
-				end
-			else
-				if not isReliablePlayerDirty[player] then
-					isReliablePlayerDirty[player] = true
-					table.insert(activeReliablePlayers, player)
-				end
-			end
+			markPlayerDirty(player, isUnreliable)
 		end
 	end
 end
@@ -660,59 +547,7 @@ function OutgoingQueue.serverBroadcast<T>(packetDef: Types.PacketHandle<T>, data
 
 	const isUnreliable = packetDef.packetType == "Unreliable"
 	const targetQueues = if isUnreliable then broadcastUnreliable else broadcastReliable
-	const maxLimit = if isUnreliable then Constants.MAX_UNRELIABLE_BYTES else Constants.MAX_PACKET_SIZE
-	const priorityIndex = packetDef.priorityIndex
-	const schemaSize = packetDef.schema.size
-
-	if typeof(schemaSize) == "number" then
-		if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
-			error(`Packet '{packetDef.name}' has type '{packetDef.packetType}' and cannot be sent as an event`)
-		end
-		const packetTotal = Constants.HEADER_SIZE + schemaSize
-		if packetTotal > maxLimit then
-			error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
-		end
-		const totalQueued = targetQueues.totalSize
-		if totalQueued > 0 and totalQueued + packetTotal > maxLimit then
-			const flushed, flushedInst = flushPriorityQueues(targetQueues)
-			if flushed ~= nil then
-				fireAllClientsFlush(isUnreliable, flushed, flushedInst)
-			end
-		end
-
-		InstanceCodec.setOutgoingInstances(targetQueues.instances)
-		const ok, err = pcall(writeFixedToBuffer, targetQueues, priorityIndex, packetDef, schemaSize, data)
-		InstanceCodec.setOutgoingInstances(nil)
-		if not ok then
-			error(err)
-		end
-		return
-	end
-
-	InstanceCodec.setOutgoingInstances(targetQueues.instances)
-	local scratchRaw: buffer? = nil
-	local payloadLen = 0
-	const ok, err = pcall(function()
-		scratchRaw, payloadLen = serializeToScratch(packetDef, data)
-	end)
-	InstanceCodec.setOutgoingInstances(nil)
-	if not ok or scratchRaw == nil then
-		error(err)
-	end
-
-	const packetTotal = Constants.HEADER_SIZE + payloadLen
-	if packetTotal > maxLimit then
-		error(`Packet '{packetDef.name}' ({packetTotal} bytes) exceeds limit ({maxLimit} bytes)`)
-	end
-	const totalQueued = targetQueues.totalSize
-	if totalQueued > 0 and totalQueued + packetTotal > maxLimit then
-		const flushed, flushedInst = flushPriorityQueues(targetQueues)
-		if flushed ~= nil then
-			fireAllClientsFlush(isUnreliable, flushed, flushedInst)
-		end
-	end
-
-	writeSerializedToBuffer(targetQueues, priorityIndex, packetDef.id, scratchRaw, payloadLen)
+	enqueueToQueues(targetQueues, packetDef, data, true, nil)
 end
 
 @native
@@ -721,10 +556,8 @@ function OutgoingQueue.serverBroadcastExcept<T>(excludedPlayer: Player, packetDe
 		OutgoingQueue.init()
 	end
 	const allPlayers = Players:GetPlayers()
-	if #allPlayers <= 1 then
-		if #allPlayers == 1 and allPlayers[1] == excludedPlayer then
-			return
-		end
+	if #allPlayers == 0 or (#allPlayers == 1 and allPlayers[1] == excludedPlayer) then
+		return
 	end
 
 	const recipients: { Player } = {}
@@ -734,7 +567,9 @@ function OutgoingQueue.serverBroadcastExcept<T>(excludedPlayer: Player, packetDe
 		end
 	end
 
-	OutgoingQueue.serverEnqueueList(recipients, packetDef, data)
+	if #recipients > 0 then
+		OutgoingQueue.serverEnqueueList(recipients, packetDef, data)
+	end
 end
 
 @native
@@ -775,7 +610,7 @@ function OutgoingQueue.serverBroadcastImmediate<T>(packetDef: Types.PacketHandle
 	fireAllClientsFlush(packetDef.packetType == "Unreliable", buf, insts)
 end
 
-if RunService:IsServer() then
+if isServer then
 	OutgoingQueue.init()
 end
 

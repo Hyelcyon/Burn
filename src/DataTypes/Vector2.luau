@@ -1,11 +1,7 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
---[=[
-	@within DataTypes
-	8-byte Vector2 TypeDescriptor (2x f32 components: X, Y).
-]=]
 @native
 const function write(buf: buffer, offset: number, value: Vector2): number
 	buffer.writef32(buf, offset, value.X)

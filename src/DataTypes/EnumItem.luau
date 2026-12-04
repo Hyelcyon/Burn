@@ -1,34 +1,43 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
-export type EnumDescriptor<E = EnumItem> = Types.TypeDescriptor<E>
+export type function ExtractEnumItem(GetItemsFn: type, Fallback: type)
+	if GetItemsFn:is("function") then
+		const rets = GetItemsFn:returns().head
+		if rets and #rets > 0 and rets[1]:is("table") then
+			const idx = rets[1]:indexer()
+			if idx and not idx.readresult:is("any") then
+				return idx.readresult
+			end
+		end
+	end
+	return Fallback
+end
+
+export type EnumDescriptor<E = Enum> = Types.TypeDescriptor<ExtractEnumItem<index<E, "GetEnumItems">, EnumItem>>
 
 @native
 const function skip(_buf: buffer, offset: number): number
 	return offset + 2
 end
 
---[=[
-	@within DataTypes
-	Creates an EnumItem TypeDescriptor that serializes the integer `.Value` as a 2-byte (u16) integer,
-	resolving back to the EnumItem on read using a pre-indexed value lookup table.
-]=]
-const function createEnumItemDescriptor(enumType: Enum): Types.TypeDescriptor<EnumItem>
-	const itemsByValue: { [number]: EnumItem } = {}
+const function createEnumItemDescriptor<E>(enumType: E & Enum): EnumDescriptor<E>
+	type Item = ExtractEnumItem<index<E, "GetEnumItems">, EnumItem>
+	const itemsByValue: { [number]: Item } = {}
 	for _, rawItem in enumType:GetEnumItems() do
-		const item: EnumItem = rawItem
-		itemsByValue[item.Value] = item
+		const item = rawItem :: Item
+		itemsByValue[(rawItem :: EnumItem).Value] = item
 	end
 
 	@native
-	const function write(buf: buffer, offset: number, value: EnumItem): number
-		buffer.writeu16(buf, offset, value.Value)
+	const function write(buf: buffer, offset: number, value: Item): number
+		buffer.writeu16(buf, offset, (value :: EnumItem).Value)
 		return offset + 2
 	end
 
 	@native
-	const function read(buf: buffer, offset: number): (EnumItem, number)
+	const function read(buf: buffer, offset: number): (Item, number)
 		const bufLen = buffer.len(buf)
 		if offset + 2 > bufLen then
 			error(`[Burn] Buffer underflow: cannot read EnumItem at offset {offset} (bufLen {bufLen})`)

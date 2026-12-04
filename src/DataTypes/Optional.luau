@@ -1,17 +1,12 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
 export type OptionalDescriptor<T> = Types.TypeDescriptor<T?>
 
---[=[
-	@within DataTypes
-	Creates an Optional TypeDescriptor prefixed with a 1-byte presence flag (0 = nil, 1 = present).
-]=]
 const function Optional<T>(descriptor: Types.TypeDescriptor<T>): OptionalDescriptor<T>
 	const innerWrite = descriptor.write
 	const innerRead = descriptor.read
-	const innerSkip = descriptor.skip
 	const innerSize = descriptor.size
 
 	@native
@@ -56,6 +51,7 @@ const function Optional<T>(descriptor: Types.TypeDescriptor<T>): OptionalDescrip
 		end
 		skip = skipFixed
 	else
+		const innerSkip = descriptor.skip
 		@native
 		local function skipDynamic(buf: buffer, offset: number): number
 			const bufLen = buffer.len(buf)

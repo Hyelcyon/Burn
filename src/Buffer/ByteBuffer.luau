@@ -1,11 +1,7 @@
 --!strict
 
-const Constants = require("@src/Constants")
+const Constants = require(script.Parent.Parent.Constants)
 
---[=[
-	@class ByteBuffer
-	Dynamic byte buffer tracking allocated capacity, logical write size, and raw memory.
-]=]
 export type ByteBuffer = {
 	raw: buffer,
 	capacity: number,
@@ -18,9 +14,6 @@ export type ByteBuffer = {
 const ByteBuffer = {}
 ByteBuffer.__index = ByteBuffer
 
---[=[
-	Creates a new ByteBuffer with the specified initial capacity.
-]=]
 @native
 function ByteBuffer.create(initialCapacity: number?): ByteBuffer
 	const capacity = if typeof(initialCapacity) == "number" then initialCapacity else Constants.DEFAULT_BUFFER_CAPACITY
@@ -31,10 +24,6 @@ function ByteBuffer.create(initialCapacity: number?): ByteBuffer
 	}, ByteBuffer) :: ByteBuffer
 end
 
---[=[
-	Ensures the buffer can hold at least `required` bytes, doubling capacity geometrically
-	to amortize reallocation and memory copying costs.
-]=]
 @native
 function ByteBuffer.ensureCapacity(self: ByteBuffer, required: number)
 	const currentCapacity = self.capacity
@@ -57,17 +46,11 @@ function ByteBuffer.ensureCapacity(self: ByteBuffer, required: number)
 	self.capacity = newCapacity
 end
 
---[=[
-	Resets the logical size to 0 without reallocating or releasing the underlying buffer.
-]=]
 @native
 function ByteBuffer.reset(self: ByteBuffer)
 	self.size = 0
 end
 
---[=[
-	Returns a new buffer containing exactly `self.size` bytes copied from the active data.
-]=]
 @native
 function ByteBuffer.compact(self: ByteBuffer): buffer
 	const currentSize = self.size
@@ -78,21 +61,14 @@ function ByteBuffer.compact(self: ByteBuffer): buffer
 	return exact
 end
 
--- Shared scratch buffer to eliminate heap allocation during intermediate serialization passes.
 const scratchBuffer: ByteBuffer = ByteBuffer.create(Constants.MAX_PACKET_SIZE)
 
---[=[
-	Returns the shared module-level scratch ByteBuffer with size reset to 0.
-]=]
 @native
 function ByteBuffer.getScratch(): ByteBuffer
 	scratchBuffer.size = 0
 	return scratchBuffer
 end
 
---[=[
-	Returns the raw underlying buffer of the shared scratch buffer.
-]=]
 @native
 function ByteBuffer.getScratchRaw(): buffer
 	return scratchBuffer.raw

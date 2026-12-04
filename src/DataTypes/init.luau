@@ -1,35 +1,35 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Types)
 
-const u8 = require("@datatypes/u8")
-const u16 = require("@datatypes/u16")
-const u24 = require("@datatypes/u24")
-const u32 = require("@datatypes/u32")
-const i8 = require("@datatypes/i8")
-const i16 = require("@datatypes/i16")
-const i24 = require("@datatypes/i24")
-const i32 = require("@datatypes/i32")
-const f32 = require("@datatypes/f32")
-const f48 = require("@datatypes/f48")
-const f64 = require("@datatypes/f64")
-const boolean = require("@datatypes/boolean")
-const str = require("@datatypes/string")
-const buff = require("@datatypes/buffer")
-const Vector2 = require("@datatypes/Vector2")
-const Vector3 = require("@datatypes/Vector3")
-const Color3 = require("@datatypes/Color3")
-const color2 = require("@datatypes/color2")
-const CFrame = require("@datatypes/CFrame")
-const EnumItem = require("@datatypes/EnumItem")
-const Instance = require("@datatypes/Instance")
-const Array = require("@datatypes/Array")
-const Map = require("@datatypes/Map")
-const Struct = require("@datatypes/Struct")
-const Optional = require("@datatypes/Optional")
-const Auto = require("@datatypes/Auto")
-const Bitfield = require("@datatypes/Bitfield")
-const VarInt = require("@datatypes/VarInt")
+const u8 = require(script.u8)
+const u16 = require(script.u16)
+const u24 = require(script.u24)
+const u32 = require(script.u32)
+const i8 = require(script.i8)
+const i16 = require(script.i16)
+const i24 = require(script.i24)
+const i32 = require(script.i32)
+const f32 = require(script.f32)
+const f48 = require(script.f48)
+const f64 = require(script.f64)
+const boolean = require(script.boolean)
+const str = require(script.string)
+const buff = require(script.buffer)
+const Vector2 = require(script.Vector2)
+const Vector3 = require(script.Vector3)
+const Color3 = require(script.Color3)
+const color2 = require(script.color2)
+const CFrame = require(script.CFrame)
+const EnumItem = require(script.EnumItem)
+const Instance = require(script.Instance)
+const Array = require(script.Array)
+const Map = require(script.Map)
+const Struct = require(script.Struct)
+const Optional = require(script.Optional)
+const Auto = require(script.Auto)
+const Bitfield = require(script.Bitfield)
+const VarInt = require(script.VarInt)
 
 export type StructDescriptor<F> = Struct.StructDescriptor<F>
 export type InferStruct<F> = Struct.InferStruct<F>
@@ -41,12 +41,6 @@ export type OptionalDescriptor<T> = Optional.OptionalDescriptor<T>
 export type EnumDescriptor<E> = EnumItem.EnumDescriptor<E>
 export type InstanceDescriptor<T = Instance?> = Instance.InstanceDescriptor<T>
 
---[=[
-	@class DataTypes
-	@within Burn
-	Registry of primitive types, Roblox engine types, composite structures, and collections
-	for binary serialization and deserialization.
-]=]
 const DataTypes = table.freeze({
 	u8 = u8 :: Types.TypeDescriptor<number>,
 	u16 = u16 :: Types.TypeDescriptor<number>,

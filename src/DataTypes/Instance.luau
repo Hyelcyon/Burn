@@ -1,7 +1,5 @@
 --!strict
 
-const _Types = require("@src/Types")
-
 export type InstanceDescriptor<T = Instance?> = {
 	read size: number?,
 	read write: (buf: buffer, offset: number, value: T) -> number,
@@ -13,11 +11,6 @@ export type InstanceDescriptor<T = Instance?> = {
 	read getIncomingInstances: () -> { Instance }?,
 }
 
--- Invariant: Luau buffers cannot store raw Roblox C++ Instance pointers.
--- Instances are tracked in an ephemeral side-car table replicated alongside the buffer
--- via Roblox's native RemoteEvent / RemoteFunction serialization.
--- The 2-byte (u16) payload encodes a 1-based index into the active instances array,
--- with 0 representing nil.
 local activeOutgoingInstances: { Instance }? = nil
 local activeIncomingInstances: { Instance }? = nil
 

@@ -3,13 +3,13 @@
 const RunService = game:GetService("RunService")
 const Players = game:GetService("Players")
 
-const Constants = require("@src/Constants")
-const Types = require("@src/Types")
-const Registry = require("@packet/Registry")
-const ByteBuffer = require("@buffer/ByteBuffer")
-const Channel = require("@network/Channel")
-const OutgoingQueue = require("@network/OutgoingQueue")
-const InstanceCodec = require("@datatypes/Instance")
+const Constants = require(script.Parent.Parent.Constants)
+const Types = require(script.Parent.Parent.Types)
+const Registry = require(script.Parent.Parent.Packet.Registry)
+const ByteBuffer = require(script.Parent.Parent.Buffer.ByteBuffer)
+const Channel = require(script.Parent.Channel)
+const OutgoingQueue = require(script.Parent.OutgoingQueue)
+const InstanceCodec = require(script.Parent.Parent.DataTypes.Instance)
 
 export type Connection = Types.Connection
 
@@ -25,21 +25,16 @@ type RateLimit = {
 	currentBytes: number,
 }
 
---[=[
-	@class Server
-	@server
-	@within Burn
-	Server-side networking module handling packet dispatch, token-bucket rate limiting,
-	DoS batch guards, and two-way request handling.
-]=]
+type RequestHandlerEntry = {
+	handler: (Player, unknown) -> unknown,
+	responseSchema: Types.AnyTypeDescriptor,
+}
+
 const Server = {}
 
 local listenerHeads: { [number]: ListenerNode? } = {}
 local listenerTails: { [number]: ListenerNode? } = {}
-local requestHandlersByPacketId: {
-	[number]: (player: Player, reqData: unknown) -> (unknown, Types.AnyTypeDescriptor),
-} =
-	{}
+local requestHandlersByPacketId: { [number]: RequestHandlerEntry } = {}
 local playerRateLimits: { [Player]: RateLimit? } = setmetatable({} :: { [Player]: RateLimit? }, { __mode = "k" })
 local removingPlayers = setmetatable({} :: { [Player]: boolean? }, { __mode = "k" })
 local isListening = false
@@ -48,8 +43,6 @@ const function isPlayerActive(player: Player): boolean
 	return not removingPlayers[player] and player.Parent == Players
 end
 
--- Token bucket rate limiter replenishing at 64 KB/sec. Every incoming packet is charged
--- a minimum of MIN_PACKET_COST_BYTES (32 bytes) to penalize zero-byte and malformed flood attacks.
 @native
 const function checkRateLimit(player: Player, size: number): boolean
 	const cost = math.max(size, Constants.MIN_PACKET_COST_BYTES)
@@ -81,8 +74,6 @@ end
 
 const packetsById = Registry.rawById
 
--- Parses sequential packets from an incoming buffer.
--- Terminated if packet count exceeds MAX_PACKETS_PER_BATCH (256) to bound CPU execution time.
 @native
 const function decodeBatchFast(
 	player: Player,
@@ -153,8 +144,6 @@ const function decodeBatchFast(
 	InstanceCodec.setIncomingInstances(nil)
 end
 
--- Validates rate limits and isolates batch decoding within a pcall to ensure malformed
--- or adversarial client buffers are dropped without terminating server frame execution.
 const function decodeAndDispatch(
 	player: Player,
 	rawBuf: buffer,
@@ -249,12 +238,12 @@ const function ensureListening()
 			return nil, nil
 		end
 
-		const handler = requestHandlersByPacketId[packetId]
-		if handler == nil then
+		const handlerEntry = requestHandlersByPacketId[packetId]
+		if handlerEntry == nil then
 			return nil, nil
 		end
 
-		const packetDef = Registry.getById(packetId)
+		const packetDef = packetsById[packetId]
 		if packetDef == nil or packetDef.packetType ~= "Request" then
 			return nil, nil
 		end
@@ -278,14 +267,13 @@ const function ensureListening()
 			return nil, nil
 		end
 
-		const success, resData, resSchema = pcall(handler, player, reqData)
-		if not success or resSchema == nil then
-			if not success then
-				warn(`[Burn] Request handler error for '{packetDef.name}': {resData}`)
-			end
+		const success, resData = pcall(handlerEntry.handler, player, reqData)
+		if not success then
+			warn(`[Burn] Request handler error for '{packetDef.name}': {resData}`)
 			return nil, nil
 		end
 
+		const resSchema = handlerEntry.responseSchema
 		local resInstances: { Instance } = {}
 		InstanceCodec.setOutgoingInstances(resInstances)
 
@@ -294,7 +282,6 @@ const function ensureListening()
 		const writeFn = resSchema.write :: (buf: buffer, offset: number, value: unknown) -> number
 
 		if typeof(resSize) == "number" then
-			-- Fast path: Known fixed response size allows direct zero-copy write into wire buffer.
 			if resSize > Constants.MAX_PAYLOAD_SIZE then
 				InstanceCodec.setOutgoingInstances(nil)
 				return nil, nil
@@ -308,11 +295,9 @@ const function ensureListening()
 				return nil, nil
 			end
 		else
-			-- Dynamic path: Serialize into reusable thread-local scratch buffer first, then copy exact payload.
-			const scratch = ByteBuffer.getScratch()
-			ByteBuffer.ensureCapacity(scratch, Constants.MAX_PACKET_SIZE)
+			const scratchRaw = ByteBuffer.getScratchRaw()
 
-			const writeOk, resLenOrErr = pcall(writeFn, scratch.raw, 0, resData)
+			const writeOk, resLenOrErr = pcall(writeFn, scratchRaw, 0, resData)
 			if not writeOk then
 				InstanceCodec.setOutgoingInstances(nil)
 				return nil, nil
@@ -328,7 +313,7 @@ const function ensureListening()
 			buffer.writeu8(out, 0, packetId)
 			buffer.writeu16(out, 1, resLen)
 			if resLen > 0 then
-				buffer.copy(out, Constants.HEADER_SIZE, scratch.raw, 0, resLen)
+				buffer.copy(out, Constants.HEADER_SIZE, scratchRaw, 0, resLen)
 			end
 		end
 
@@ -337,44 +322,55 @@ const function ensureListening()
 	end
 end
 
-function Server.send<T>(target: Player | { Player }, packetDef: Types.PacketHandle<T>, data: T)
+function Server.send<P>(target: Player | { Player }, packetDef: P & Types.ErasedPacketDefinition, data: Types.InferType<P>)
+	const handle = packetDef :: Types.PacketHandle<Types.InferType<P>>
 	if typeof(target) == "table" then
-		OutgoingQueue.serverEnqueueList(target, packetDef, data)
+		OutgoingQueue.serverEnqueueList(target, handle, data)
 	else
-		OutgoingQueue.serverEnqueue(target, packetDef, data)
+		OutgoingQueue.serverEnqueue(target, handle, data)
 	end
 end
 
-function Server.sendImmediate<T>(target: Player | { Player }, packetDef: Types.PacketHandle<T>, data: T)
+function Server.sendImmediate<P>(
+	target: Player | { Player },
+	packetDef: P & Types.ErasedPacketDefinition,
+	data: Types.InferType<P>
+)
+	const handle = packetDef :: Types.PacketHandle<Types.InferType<P>>
 	if typeof(target) == "table" then
-		OutgoingQueue.serverSendImmediateList(target, packetDef, data)
+		OutgoingQueue.serverSendImmediateList(target, handle, data)
 	else
-		OutgoingQueue.serverSendImmediate(target, packetDef, data)
+		OutgoingQueue.serverSendImmediate(target, handle, data)
 	end
 end
 
-function Server.broadcast<T>(packetDef: Types.PacketHandle<T>, data: T)
-	OutgoingQueue.serverBroadcast(packetDef, data)
+function Server.broadcast<P>(packetDef: P & Types.ErasedPacketDefinition, data: Types.InferType<P>)
+	OutgoingQueue.serverBroadcast(packetDef :: Types.PacketHandle<Types.InferType<P>>, data)
 end
 
-function Server.broadcastExcept<T>(excludedPlayer: Player, packetDef: Types.PacketHandle<T>, data: T)
-	OutgoingQueue.serverBroadcastExcept(excludedPlayer, packetDef, data)
+function Server.broadcastExcept<P>(
+	excludedPlayer: Player,
+	packetDef: P & Types.ErasedPacketDefinition,
+	data: Types.InferType<P>
+)
+	OutgoingQueue.serverBroadcastExcept(excludedPlayer, packetDef :: Types.PacketHandle<Types.InferType<P>>, data)
 end
 
-function Server.broadcastImmediate<T>(packetDef: Types.PacketHandle<T>, data: T)
-	OutgoingQueue.serverBroadcastImmediate(packetDef, data)
+function Server.broadcastImmediate<P>(packetDef: P & Types.ErasedPacketDefinition, data: Types.InferType<P>)
+	OutgoingQueue.serverBroadcastImmediate(packetDef :: Types.PacketHandle<Types.InferType<P>>, data)
 end
 
---[=[
-	Registers a persistent listener callback on the server for incoming client packets.
-]=]
-function Server.on<T>(packetDef: Types.PacketHandle<T>, listener: (Player, T) -> ()): Connection
-	if packetDef.packetType ~= "Reliable" and packetDef.packetType ~= "Unreliable" then
-		error(`Cannot register event listener for Request packet '{packetDef.name}'`)
+function Server.on<P>(
+	packetDef: P & Types.ErasedPacketDefinition,
+	listener: (Player, Types.InferType<P>) -> ()
+): Connection
+	const def: Types.ErasedPacketDefinition = packetDef
+	if def.packetType ~= "Reliable" and def.packetType ~= "Unreliable" then
+		error(`Cannot register event listener for Request packet '{def.name}'`)
 	end
 	ensureListening()
 
-	const packetId = packetDef.id
+	const packetId = def.id
 	const node: ListenerNode = {
 		callback = listener :: (Player, unknown) -> (),
 		connected = true,
@@ -420,22 +416,20 @@ function Server.on<T>(packetDef: Types.PacketHandle<T>, listener: (Player, T) ->
 	}
 end
 
---[=[
-	Registers a synchronous request-response handler for two-way client invocations.
-]=]
-function Server.handleRequest<Req, ResD>(
-	packetDef: Types.PacketHandle<Req>,
-	responseSchema: ResD,
-	handler: (Player, Req) -> Types.InferType<ResD>
+function Server.handleRequest<P, ResD>(
+	packetDef: P & Types.ErasedPacketDefinition,
+	responseSchema: ResD & Types.AnyTypeDescriptor,
+	handler: (Player, Types.InferType<P>) -> Types.InferType<ResD>
 )
-	if packetDef.packetType ~= "Request" then
-		error(`Server.handleRequest requires a packet with packetType == 'Request' (got '{packetDef.packetType}')`)
+	const def: Types.ErasedPacketDefinition = packetDef
+	if def.packetType ~= "Request" then
+		error(`Server.handleRequest requires a packet with packetType == 'Request' (got '{def.packetType}')`)
 	end
 	ensureListening()
-	requestHandlersByPacketId[packetDef.id] = function(player: Player, reqData: unknown)
-		const resData = handler(player, reqData :: Req)
-		return resData, responseSchema :: Types.AnyTypeDescriptor
-	end
+	requestHandlersByPacketId[def.id] = {
+		handler = handler :: (Player, unknown) -> unknown,
+		responseSchema = responseSchema :: Types.AnyTypeDescriptor,
+	}
 end
 
 if RunService:IsServer() then

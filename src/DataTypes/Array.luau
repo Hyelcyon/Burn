@@ -1,17 +1,12 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
 export type ArrayDescriptor<T> = Types.TypeDescriptor<{ T }>
 
---[=[
-	@within DataTypes
-	Creates a variable-length list TypeDescriptor with a 2-byte (u16) element count prefix.
-]=]
 const function Array<T>(elementDescriptor: Types.TypeDescriptor<T>): ArrayDescriptor<T>
 	const elemWrite = elementDescriptor.write
 	const elemRead = elementDescriptor.read
-	const elemSkip = elementDescriptor.skip
 	const elemSize = elementDescriptor.size
 
 	@native
@@ -40,8 +35,6 @@ const function Array<T>(elementDescriptor: Types.TypeDescriptor<T>): ArrayDescri
 		const count = buffer.readu16(buf, offset)
 		local currentOffset = offset + 2
 
-		-- Trust boundary: Validate minimum physical byte requirement before table.create(count)
-		-- to prevent allocation DoS attacks from crafted frames claiming high element counts.
 		if elemSize ~= nil then
 			if currentOffset + count * elemSize > bufLen then
 				error(`[Burn] Buffer underflow: array of {count} fixed elements exceeds buffer size {bufLen}`)
@@ -62,7 +55,6 @@ const function Array<T>(elementDescriptor: Types.TypeDescriptor<T>): ArrayDescri
 
 	local skip: (buf: buffer, offset: number) -> number
 	if elemSize ~= nil then
-		-- O(1) skip: Fixed-size elements allow calculating the total payload offset without loop traversal.
 		@native
 		local function skipFixed(buf: buffer, offset: number): number
 			const bufLen = buffer.len(buf)
@@ -78,6 +70,7 @@ const function Array<T>(elementDescriptor: Types.TypeDescriptor<T>): ArrayDescri
 		end
 		skip = skipFixed
 	else
+		const elemSkip = elementDescriptor.skip
 		@native
 		local function skipDynamic(buf: buffer, offset: number): number
 			const bufLen = buffer.len(buf)
@@ -87,7 +80,6 @@ const function Array<T>(elementDescriptor: Types.TypeDescriptor<T>): ArrayDescri
 			const count = buffer.readu16(buf, offset)
 			local currentOffset = offset + 2
 
-			-- Minimum physical footprint: each dynamic element consumes >= 1 byte.
 			if currentOffset + count > bufLen then
 				error(`[Burn] Buffer underflow: array of {count} dynamic elements exceeds buffer size {bufLen}`)
 			end

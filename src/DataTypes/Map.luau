@@ -1,31 +1,24 @@
 --!strict
 
-const Types = require("@src/Types")
+const Types = require(script.Parent.Parent.Types)
 
 export type MapDescriptor<K, V> = Types.TypeDescriptor<{ [K]: V }>
 
---[=[
-	@within DataTypes
-	Creates a dictionary TypeDescriptor with a 2-byte (u16) entry count prefix followed by key-value pairs.
-]=]
 const function Map<K, V>(
 	keyDescriptor: Types.TypeDescriptor<K>,
 	valueDescriptor: Types.TypeDescriptor<V>
 ): MapDescriptor<K, V>
 	const keyWrite = keyDescriptor.write
 	const keyRead = keyDescriptor.read
-	const keySkip = keyDescriptor.skip
 
 	const valWrite = valueDescriptor.write
 	const valRead = valueDescriptor.read
-	const valSkip = valueDescriptor.skip
 
 	const keySize = keyDescriptor.size
 	const valSize = valueDescriptor.size
 
 	@native
 	const function write(buf: buffer, offset: number, dict: { [K]: V }): number
-		-- Reserve 2 bytes for the entry count, counting entries during traversal to avoid a pre-pass.
 		local currentOffset = offset + 2
 		local count = 0
 
@@ -51,7 +44,6 @@ const function Map<K, V>(
 		const count = buffer.readu16(buf, offset)
 		local currentOffset = offset + 2
 
-		-- Trust boundary: Every key-value pair consumes at least 2 bytes (>= 1 byte key, >= 1 byte value).
 		if keySize ~= nil and valSize ~= nil then
 			const fixedEntrySize = keySize + valSize
 			if currentOffset + count * fixedEntrySize > bufLen then
@@ -76,7 +68,6 @@ const function Map<K, V>(
 	local skip: (buf: buffer, offset: number) -> number
 	if keySize ~= nil and valSize ~= nil then
 		const fixedEntrySize = keySize + valSize
-		-- O(1) skip: When both key and value have known static sizes, skip computes offset directly.
 		@native
 		local function skipFixed(buf: buffer, offset: number): number
 			const bufLen = buffer.len(buf)
@@ -92,6 +83,8 @@ const function Map<K, V>(
 		end
 		skip = skipFixed
 	else
+		const keySkip = keyDescriptor.skip
+		const valSkip = valueDescriptor.skip
 		@native
 		local function skipDynamic(buf: buffer, offset: number): number
 			const bufLen = buffer.len(buf)
@@ -101,7 +94,6 @@ const function Map<K, V>(
 			const count = buffer.readu16(buf, offset)
 			local currentOffset = offset + 2
 
-			-- Minimum physical footprint: each map entry consumes >= 2 bytes.
 			if currentOffset + count * 2 > bufLen then
 				error(`[Burn] Buffer underflow: map of {count} dynamic entries exceeds buffer size {bufLen}`)
 			end
